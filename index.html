@@ -399,7 +399,7 @@ input[type="checkbox"]{cursor:pointer;accent-color:var(--ac);}
 <div class="overlay" id="pdfModal" style="display:none" onclick="if(event.target===this)closePdfModal()">
   <div class="mbox" style="width:min(94vw,560px);max-height:88vh;overflow:auto">
     <h2>📄 PDF 페이지 선택</h2>
-    <p style="font-size:11px">보드에 올릴 페이지를 클릭해 선택하세요 (여러 장 가능).</p>
+    <p style="font-size:11px">보드에 올릴 페이지를 클릭해 선택하세요. <b>Shift</b>+클릭=범위 선택, <b>Ctrl</b>(Mac은 ⌘)+클릭=개별 추가/제외.</p>
     <div id="pdfLoading" style="font-size:12px;color:var(--dim)">불러오는 중…</div>
     <div id="pdfGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px;margin:10px 0"></div>
     <div style="display:flex;gap:8px">
@@ -1034,12 +1034,13 @@ function insertImg(e){
 }
 
 // ════════════════ PDF ════════════════
-let pdfDoc=null,pdfSel=new Set();
+let pdfDoc=null,pdfSel=new Set(),pdfAnchor=null,pdfCells=[];
+function pdfRefreshCells(){pdfCells.forEach((cell,idx)=>{cell.style.borderColor=pdfSel.has(idx+1)?'var(--ac)':'#3a3a3a';});$('pdfSelN').textContent=pdfSel.size;}
 async function onPdfFile(e){
   if(blockedView()){e.target.value='';return;}
   const file=e.target.files[0];e.target.value='';if(!file)return;
   if(typeof pdfjsLib==='undefined'){showToast('PDF 라이브러리를 불러오지 못했어요. 네트워크를 확인해 주세요.');return;}
-  $('pdfModal').style.display='flex';$('pdfGrid').innerHTML='';$('pdfLoading').style.display='';pdfSel=new Set();$('pdfSelN').textContent='0';
+  $('pdfModal').style.display='flex';$('pdfGrid').innerHTML='';$('pdfLoading').style.display='';pdfSel=new Set();pdfAnchor=null;pdfCells=[];$('pdfSelN').textContent='0';
   try{
     const buf=await file.arrayBuffer();
     pdfDoc=await pdfjsLib.getDocument({data:buf}).promise;
@@ -1052,19 +1053,27 @@ async function onPdfFile(e){
       const c=document.createElement('canvas');c.width=Math.round(svp.width);c.height=Math.round(svp.height);
       await page.render({canvasContext:c.getContext('2d'),viewport:svp}).promise;
       const cell=document.createElement('div');
-      cell.style.cssText='cursor:pointer;border:2px solid #3a3a3a;border-radius:6px;padding:4px;text-align:center;background:#1a1a1a';
+      cell.style.cssText='cursor:pointer;border:2px solid #3a3a3a;border-radius:6px;padding:4px;text-align:center;background:#1a1a1a;user-select:none';
       cell.appendChild(c);
       const lb=document.createElement('div');lb.textContent=i+'쪽';lb.style.cssText='font-size:10px;color:var(--dim);margin-top:3px';cell.appendChild(lb);
-      cell.onclick=()=>{if(pdfSel.has(i)){pdfSel.delete(i);cell.style.borderColor='#3a3a3a';}else{pdfSel.add(i);cell.style.borderColor='var(--ac)';}$('pdfSelN').textContent=pdfSel.size;};
+      cell.onclick=(ev)=>{
+        const n=i;
+        if(ev.shiftKey&&pdfAnchor){const a=Math.min(pdfAnchor,n),b=Math.max(pdfAnchor,n);for(let k=a;k<=b;k++)pdfSel.add(k);}
+        else if(ev.ctrlKey||ev.metaKey){if(pdfSel.has(n))pdfSel.delete(n);else pdfSel.add(n);pdfAnchor=n;}
+        else{pdfSel=new Set([n]);pdfAnchor=n;}
+        pdfRefreshCells();
+      };
+      pdfCells.push(cell);
       grid.appendChild(cell);
     }
   }catch(err){$('pdfLoading').textContent='PDF를 읽지 못했어요: '+(err&&err.message||'');}
 }
-function closePdfModal(){$('pdfModal').style.display='none';pdfDoc=null;pdfSel=new Set();}
+function closePdfModal(){$('pdfModal').style.display='none';pdfDoc=null;pdfSel=new Set();pdfAnchor=null;pdfCells=[];}
 async function insertPdfPages(){
   if(!pdfDoc||!pdfSel.size){showToast('페이지를 선택해 주세요');return;}
   const pages=[...pdfSel].sort((a,b)=>a-b);
-  const items=[];let ox=0,oy=0;
+  const COLS=5,GAP=16,CELLW=260;
+  const raw=[];
   for(const num of pages){
     const page=await pdfDoc.getPage(num);
     const vp=page.getViewport({scale:1});const sc=Math.min(1600/Math.max(vp.width,vp.height),3);
@@ -1072,10 +1081,18 @@ async function insertPdfPages(){
     const c=document.createElement('canvas');c.width=Math.round(svp.width);c.height=Math.round(svp.height);
     await page.render({canvasContext:c.getContext('2d'),viewport:svp}).promise;
     const data=c.toDataURL('image/jpeg',.85);
-    const dsc=Math.min(420/c.width,320/c.height,1),w=c.width*dsc,h=c.height*dsc;
-    items.push({id:nid('s_'),type:'image',imgData:data,x:(CW/2-panX)/zoom-w/2+ox,y:(CH/2-panY)/zoom-h/2+oy,w,h});
-    ox+=24;oy+=24;
+    const w=CELLW,h=c.height*(CELLW/c.width);
+    raw.push({data,w,h});
   }
+  const rowH=[];raw.forEach((r,idx)=>{const row=Math.floor(idx/COLS);rowH[row]=Math.max(rowH[row]||0,r.h);});
+  const nCols=Math.min(pages.length,COLS),totalW=nCols*CELLW+(nCols-1)*GAP,totalH=rowH.reduce((a,b)=>a+b,0)+(rowH.length-1)*GAP;
+  const startX=(CW/2-panX)/zoom-totalW/2,startY=(CH/2-panY)/zoom-totalH/2;
+  const items=raw.map((r,idx)=>{
+    const col=idx%COLS,row=Math.floor(idx/COLS);
+    let y=startY;for(let k=0;k<row;k++)y+=rowH[k]+GAP;
+    const x=startX+col*(CELLW+GAP);
+    return{id:nid('s_'),type:'image',imgData:r.data,x,y,w:r.w,h:r.h};
+  });
   addItems(items);closePdfModal();showToast(pages.length+'쪽을 올렸어요');
 }
 
