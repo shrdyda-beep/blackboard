@@ -4,13 +4,15 @@
 <script>
 /* ▼▼ 설정: 아래 값을 수정하세요 ▼▼ */
 window.BB_AUTH={
-  clientId:'940842419933-jkh0ecng3kfg962q2srf1a5bdblfacao.apps.googleusercontent.com',        // Google OAuth 웹 클라이언트 ID
+  clientId:'',        // Google OAuth 웹 클라이언트 ID
   adminEmails:['shrdyda@gmail.com'],     // 슈퍼 관리자 이메일 (예: ['me@gmail.com'])
   adminHashes:[]      // 또는 이메일(소문자)의 SHA-256 해시 (이메일을 코드에 적기 싫을 때)
 };
 /* ▲▲ 설정 끝 — 방 생성 허용 목록은 creators.json 에서 관리 ▲▲ */
 </script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>window.addEventListener('load',()=>{try{pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';}catch(e){}});</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>공유 블랙보드</title>
@@ -275,6 +277,7 @@ input[type="checkbox"]{cursor:pointer;accent-color:var(--ac);}
     <button class="tbtn" id="t-sticky" onclick="setTool('sticky')">📋<span class="tip">스티커 (S)</span></button>
     <button class="tbtn" id="t-stamp" onclick="setTool('stamp')">👍<span class="tip">스탬프</span></button>
     <button class="tbtn" onclick="document.getElementById('imgUp').click()">🖼️<span class="tip">이미지</span></button>
+    <button class="tbtn" onclick="document.getElementById('pdfUp').click()">📄<span class="tip">PDF</span></button>
     <button class="tbtn" id="t-eye" onclick="setTool('eye')">💉<span class="tip">스포이드</span></button>
     <div class="tbsep"></div>
     <button class="tbtn" onclick="showTpl()">🧩<span class="tip">템플릿</span></button>
@@ -392,6 +395,19 @@ input[type="checkbox"]{cursor:pointer;accent-color:var(--ac);}
 </div>
 
 <input type="file" id="imgUp" accept="image/*" style="display:none" onchange="insertImg(event)">
+<input type="file" id="pdfUp" accept="application/pdf" style="display:none" onchange="onPdfFile(event)">
+<div class="overlay" id="pdfModal" style="display:none" onclick="if(event.target===this)closePdfModal()">
+  <div class="mbox" style="width:min(94vw,560px);max-height:88vh;overflow:auto">
+    <h2>📄 PDF 페이지 선택</h2>
+    <p style="font-size:11px">보드에 올릴 페이지를 클릭해 선택하세요 (여러 장 가능).</p>
+    <div id="pdfLoading" style="font-size:12px;color:var(--dim)">불러오는 중…</div>
+    <div id="pdfGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px;margin:10px 0"></div>
+    <div style="display:flex;gap:8px">
+      <button class="mbtn" style="flex:1" onclick="insertPdfPages()">선택한 페이지 올리기 (<span id="pdfSelN">0</span>)</button>
+      <button class="spi" onclick="closePdfModal()">취소</button>
+    </div>
+  </div>
+</div>
 <div id="toast"></div>
 <div id="laserMenu" style="display:none;position:fixed;z-index:950;background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:6px;box-shadow:0 8px 24px rgba(0,0,0,.6);flex-direction:column;gap:4px"></div>
 
@@ -1015,6 +1031,52 @@ function insertImg(e){
     const sc=Math.min(400/c.width,300/c.height,1),w=c.width*sc,h=c.height*sc;
     addItems([{id:nid('s_'),type:'image',imgData:data,x:(CW/2-panX)/zoom-w/2,y:(CH/2-panY)/zoom-h/2,w,h}]);};img.src=ev.target.result;};
   r.readAsDataURL(file);e.target.value='';
+}
+
+// ════════════════ PDF ════════════════
+let pdfDoc=null,pdfSel=new Set();
+async function onPdfFile(e){
+  if(blockedView()){e.target.value='';return;}
+  const file=e.target.files[0];e.target.value='';if(!file)return;
+  if(typeof pdfjsLib==='undefined'){showToast('PDF 라이브러리를 불러오지 못했어요. 네트워크를 확인해 주세요.');return;}
+  $('pdfModal').style.display='flex';$('pdfGrid').innerHTML='';$('pdfLoading').style.display='';pdfSel=new Set();$('pdfSelN').textContent='0';
+  try{
+    const buf=await file.arrayBuffer();
+    pdfDoc=await pdfjsLib.getDocument({data:buf}).promise;
+    $('pdfLoading').style.display='none';
+    const grid=$('pdfGrid');
+    for(let i=1;i<=pdfDoc.numPages;i++){
+      const page=await pdfDoc.getPage(i);
+      const vp=page.getViewport({scale:1});const sc=140/Math.max(vp.width,vp.height);
+      const svp=page.getViewport({scale:sc});
+      const c=document.createElement('canvas');c.width=Math.round(svp.width);c.height=Math.round(svp.height);
+      await page.render({canvasContext:c.getContext('2d'),viewport:svp}).promise;
+      const cell=document.createElement('div');
+      cell.style.cssText='cursor:pointer;border:2px solid #3a3a3a;border-radius:6px;padding:4px;text-align:center;background:#1a1a1a';
+      cell.appendChild(c);
+      const lb=document.createElement('div');lb.textContent=i+'쪽';lb.style.cssText='font-size:10px;color:var(--dim);margin-top:3px';cell.appendChild(lb);
+      cell.onclick=()=>{if(pdfSel.has(i)){pdfSel.delete(i);cell.style.borderColor='#3a3a3a';}else{pdfSel.add(i);cell.style.borderColor='var(--ac)';}$('pdfSelN').textContent=pdfSel.size;};
+      grid.appendChild(cell);
+    }
+  }catch(err){$('pdfLoading').textContent='PDF를 읽지 못했어요: '+(err&&err.message||'');}
+}
+function closePdfModal(){$('pdfModal').style.display='none';pdfDoc=null;pdfSel=new Set();}
+async function insertPdfPages(){
+  if(!pdfDoc||!pdfSel.size){showToast('페이지를 선택해 주세요');return;}
+  const pages=[...pdfSel].sort((a,b)=>a-b);
+  const items=[];let ox=0,oy=0;
+  for(const num of pages){
+    const page=await pdfDoc.getPage(num);
+    const vp=page.getViewport({scale:1});const sc=Math.min(1600/Math.max(vp.width,vp.height),3);
+    const svp=page.getViewport({scale:sc});
+    const c=document.createElement('canvas');c.width=Math.round(svp.width);c.height=Math.round(svp.height);
+    await page.render({canvasContext:c.getContext('2d'),viewport:svp}).promise;
+    const data=c.toDataURL('image/jpeg',.85);
+    const dsc=Math.min(420/c.width,320/c.height,1),w=c.width*dsc,h=c.height*dsc;
+    items.push({id:nid('s_'),type:'image',imgData:data,x:(CW/2-panX)/zoom-w/2+ox,y:(CH/2-panY)/zoom-h/2+oy,w,h});
+    ox+=24;oy+=24;
+  }
+  addItems(items);closePdfModal();showToast(pages.length+'쪽을 올렸어요');
 }
 
 // ════════════════ TOOLS UI ════════════════
